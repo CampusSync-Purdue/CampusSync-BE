@@ -1,0 +1,59 @@
+
+name: Backend CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test-and-build:
+    name: Test and Build
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: campussync
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: campussync_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U campussync -d campussync_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://campussync:test-password@localhost:5432/campussync_test
+      TEST_DATABASE_URL: postgresql://campussync:test-password@localhost:5432/campussync_test
+      JWT_SECRET: github-actions-test-secret
+      NODE_ENV: test
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Apply test database migrations
+        run: npm run db:migrate
+
+      - name: Run backend tests
+        run: npm test
+        env:
+          DATABASE_URL: postgresql://campussync:test-password@localhost:5432/postgres
+
+      - name: Build backend
+        run: npm run build
