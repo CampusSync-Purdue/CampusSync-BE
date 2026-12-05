@@ -1,5 +1,8 @@
+import { CAMPUS_TIMEZONE } from '../config/environment.js'
+import { addDays, toZonedDateTime } from '../utils/campusTime.js'
 import { campusLocalToUtc } from '../utils/dateTime.js'
 import { validateReservationDuration } from './reservationDuration.js'
+import { RESERVATION_MAX_DAYS_AHEAD } from './reservationValidation.js'
 
 /**
  * Validation for the availability search (CSYNC-15 / US-06).
@@ -44,6 +47,11 @@ export type AvailabilityValidationResult =
   | { valid: true; value: AvailabilityQuery }
   | { valid: false; errors: AvailabilityFieldErrors }
 
+export type AvailabilityValidationOptions = {
+  now?: Date
+  timeZone?: string
+}
+
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0
     ? value.trim()
@@ -67,6 +75,10 @@ function isRealDate(date: string): boolean {
 
 export function validateAvailabilityQuery(
   query: unknown,
+  {
+    now = new Date(),
+    timeZone = CAMPUS_TIMEZONE,
+  }: AvailabilityValidationOptions = {},
 ): AvailabilityValidationResult {
   const errors: AvailabilityFieldErrors = {}
   const input = (query ?? {}) as Record<string, unknown>
@@ -177,6 +189,30 @@ export function validateAvailabilityQuery(
 
   if (!duration.valid) {
     return { valid: false, errors: { endTime: duration.message } }
+  }
+
+  // A search is the first step of booking, so it is bounded by the same window
+  // a reservation is (US-23 / CSYNC-32). Without this a caller could search a
+  // date that has already passed, be shown rooms as "available", and only find
+  // out the window was never bookable when the reservation itself is refused.
+  const today = toZonedDateTime(now, timeZone).date
+
+  if (validDate < today) {
+    return { valid: false, errors: { date: 'Choose a date that has not passed.' } }
+  }
+
+  if (new Date(startUtc).getTime() <= now.getTime()) {
+    // The date is today, so it is the time of day that has passed, not the date.
+    return { valid: false, errors: { startTime: 'Choose a start time in the future.' } }
+  }
+
+  if (validDate > addDays(today, RESERVATION_MAX_DAYS_AHEAD)) {
+    return {
+      valid: false,
+      errors: {
+        date: `Rooms can be searched up to ${RESERVATION_MAX_DAYS_AHEAD} days ahead.`,
+      },
+    }
   }
 
   return {
