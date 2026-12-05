@@ -10,6 +10,11 @@ import {
   isDatabaseReachable,
   testTag,
 } from '../test/database.js'
+import { nextWeekday, WEDNESDAY } from '../test/calendar.js'
+
+// The next Wednesday, matching the operating hours the searchable room below
+// publishes. Picked at run time because a search into the past is refused.
+const SEARCH_DATE = nextWeekday(WEDNESDAY)
 
 const databaseReachable = await isDatabaseReachable()
 const tag = testTag('create-room')
@@ -135,10 +140,9 @@ describe('POST /api/rooms', { skip: !databaseReachable }, () => {
         adminToken,
       )
 
-      // 2026-10-21 is a Wednesday.
       const search = await request(app)
         .get('/api/rooms/availability')
-        .query({ date: '2026-10-21', startTime: '14:00', endTime: '16:00' })
+        .query({ date: SEARCH_DATE, startTime: '14:00', endTime: '16:00' })
 
       assert.ok(
         search.body.rooms.some((room: { name: string }) => room.name === name),

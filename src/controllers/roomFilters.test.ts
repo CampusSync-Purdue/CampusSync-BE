@@ -8,11 +8,12 @@ import {
   isDatabaseReachable,
   testTag,
 } from '../test/database.js'
+import { nextWeekday, WEDNESDAY } from '../test/calendar.js'
 
 const databaseReachable = await isDatabaseReachable()
 const tag = testTag('room-filters')
 
-const DATE = '2026-10-21'
+const DATE = nextWeekday(WEDNESDAY)
 const HOURS = { wednesday: { open: '08:00', close: '22:00' } }
 const BASE_QUERY = { date: DATE, startTime: '14:00', endTime: '16:00' }
 
