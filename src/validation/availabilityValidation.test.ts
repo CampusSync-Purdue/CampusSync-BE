@@ -2,8 +2,15 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { validateAvailabilityQuery } from './availabilityValidation.js'
 
+/**
+ * A fixed "now" the day before the dates these tests use, so the window rules
+ * (not in the past, not beyond the booking horizon) judge them the same way
+ * whenever the suite runs.
+ */
+const AT = { now: new Date('2026-10-20T12:00:00Z') }
+
 function errorsFor(query: unknown) {
-  const result = validateAvailabilityQuery(query)
+  const result = validateAvailabilityQuery(query, AT)
 
   assert.equal(result.valid, false, 'expected the query to be rejected')
 
@@ -14,13 +21,13 @@ const VALID = { date: '2026-10-21', startTime: '14:00', endTime: '16:00' }
 
 describe('validateAvailabilityQuery', () => {
   it('accepts a well-formed query', () => {
-    const result = validateAvailabilityQuery(VALID)
+    const result = validateAvailabilityQuery(VALID, AT)
 
     assert.equal(result.valid, true)
   })
 
   it('converts the campus-local window to UTC instants', () => {
-    const result = validateAvailabilityQuery(VALID)
+    const result = validateAvailabilityQuery(VALID, AT)
 
     assert.equal(result.valid, true)
 
@@ -32,7 +39,7 @@ describe('validateAvailabilityQuery', () => {
   })
 
   it('keeps the campus-local values the caller supplied', () => {
-    const result = validateAvailabilityQuery(VALID)
+    const result = validateAvailabilityQuery(VALID, AT)
 
     if (result.valid) {
       assert.equal(result.value.date, '2026-10-21')
@@ -46,7 +53,7 @@ describe('validateAvailabilityQuery', () => {
       date: ' 2026-10-21 ',
       startTime: ' 14:00 ',
       endTime: ' 16:00 ',
-    })
+    }, AT)
 
     assert.equal(result.valid, true)
   })
@@ -103,7 +110,7 @@ describe('validateAvailabilityQuery', () => {
       date: '2026-10-21',
       startTime: '14:00',
       endTime: '17:00',
-    })
+    }, AT)
 
     assert.equal(result.valid, true)
   })
@@ -122,7 +129,7 @@ describe('validateAvailabilityQuery', () => {
       location: 'Library',
       minCapacity: '8',
       amenities: 'WiFi, Whiteboard',
-    })
+    }, AT)
 
     assert.equal(result.valid, true)
 
@@ -134,7 +141,7 @@ describe('validateAvailabilityQuery', () => {
   })
 
   it('accepts a search without optional room filters', () => {
-    const result = validateAvailabilityQuery(VALID)
+    const result = validateAvailabilityQuery(VALID, AT)
 
     assert.equal(result.valid, true)
 
@@ -169,6 +176,50 @@ describe('validateAvailabilityQuery', () => {
     })
 
     assert.ok(errors.location)
+  })
+
+  it('rejects a date that has already passed', () => {
+    const errors = errorsFor({ ...VALID, date: '2020-01-01' })
+
+    assert.ok(errors.date)
+  })
+
+  it('rejects a window earlier today that has already started', () => {
+    // 09:00 EDT on 2026-10-21 is 13:00Z, two hours before this "now".
+    const result = validateAvailabilityQuery(
+      { date: '2026-10-21', startTime: '09:00', endTime: '10:00' },
+      { now: new Date('2026-10-21T15:00:00Z') },
+    )
+
+    assert.equal(result.valid, false)
+
+    if (!result.valid) {
+      assert.ok(result.errors.startTime)
+    }
+  })
+
+  it('accepts a window later today', () => {
+    // 14:00 EDT on 2026-10-21 is 18:00Z, three hours after this "now".
+    const result = validateAvailabilityQuery(VALID, {
+      now: new Date('2026-10-21T15:00:00Z'),
+    })
+
+    assert.equal(result.valid, true)
+  })
+
+  it('rejects a date beyond the booking horizon', () => {
+    const errors = errorsFor({ ...VALID, date: '2027-10-21' })
+
+    assert.ok(errors.date)
+  })
+
+  it('accepts the last date inside the booking horizon', () => {
+    const result = validateAvailabilityQuery(
+      { date: '2026-11-19', startTime: '14:00', endTime: '16:00' },
+      AT,
+    )
+
+    assert.equal(result.valid, true)
   })
 
   it('rejects more than 20 amenities', () => {

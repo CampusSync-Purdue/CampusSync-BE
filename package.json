@@ -12,7 +12,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:studio": "drizzle-kit studio",
-    "seed-rooms": "tsx scripts/seed-rooms.ts"
+    "seed-rooms": "tsx scripts/seed-rooms.ts",
+    "seed-dev-users": "tsx scripts/seed-dev-users.ts"
   },
   "dependencies": {
     "bcrypt": "6.0.0",

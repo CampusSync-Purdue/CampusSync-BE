@@ -11,13 +11,16 @@ import {
   isDatabaseReachable,
   testTag,
 } from '../test/database.js'
+import { addDays, campusInstant, nextWeekday, WEDNESDAY } from '../test/calendar.js'
 
 const databaseReachable = await isDatabaseReachable()
 const tag = testTag('availability')
 
-// 2026-10-21 is a Wednesday. October is EDT (UTC-04:00), so campus-local
-// 14:00 is 18:00Z.
-const DATE = '2026-10-21'
+// The next Wednesday, chosen at run time: a search whose window has already
+// passed is refused, so the date cannot be pinned. Every instant below is
+// derived from it, which keeps the campus-local times correct either side of a
+// daylight saving change.
+const DATE = nextWeekday(WEDNESDAY)
 const WEDNESDAY_HOURS = { wednesday: { open: '08:00', close: '22:00' } }
 
 function search(params: Record<string, string>) {
@@ -73,8 +76,8 @@ describe('GET /api/rooms/availability', { skip: !databaseReachable }, () => {
     await insertTestReservation({
       userId,
       roomId,
-      startUtc: '2026-10-21T18:30:00.000Z',
-      endUtc: '2026-10-21T19:30:00.000Z',
+      startUtc: campusInstant(DATE, '14:30'),
+      endUtc: campusInstant(DATE, '15:30'),
     })
 
     const response = await search({ date: DATE, startTime: '14:00', endTime: '16:00' })
@@ -96,8 +99,8 @@ describe('GET /api/rooms/availability', { skip: !databaseReachable }, () => {
     await insertTestReservation({
       userId,
       roomId,
-      startUtc: '2026-10-21T18:30:00.000Z',
-      endUtc: '2026-10-21T19:30:00.000Z',
+      startUtc: campusInstant(DATE, '14:30'),
+      endUtc: campusInstant(DATE, '15:30'),
       status: 'cancelled',
     })
 
@@ -121,8 +124,8 @@ describe('GET /api/rooms/availability', { skip: !databaseReachable }, () => {
     await insertTestReservation({
       userId,
       roomId,
-      startUtc: '2026-10-21T17:00:00.000Z',
-      endUtc: '2026-10-21T18:00:00.000Z',
+      startUtc: campusInstant(DATE, '13:00'),
+      endUtc: campusInstant(DATE, '14:00'),
     })
 
     const response = await search({ date: DATE, startTime: '14:00', endTime: '16:00' })
@@ -179,8 +182,12 @@ describe('GET /api/rooms/availability', { skip: !databaseReachable }, () => {
   })
 
   it('answers 200 with an empty list when nothing matches', async () => {
-    // A Sunday, which none of the seeded rooms publish hours for.
-    const response = await search({ date: '2026-10-25', startTime: '14:00', endTime: '16:00' })
+    // The Sunday after DATE, which none of the seeded rooms publish hours for.
+    const response = await search({
+      date: addDays(DATE, 4),
+      startTime: '14:00',
+      endTime: '16:00',
+    })
 
     assert.equal(response.status, 200)
     assert.ok(Array.isArray(response.body.rooms))
