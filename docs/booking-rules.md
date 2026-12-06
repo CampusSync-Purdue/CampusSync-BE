@@ -64,3 +64,25 @@ example:
 > A reservation may not be longer than 3 hours.
 
 The message is reported against the end time, the field a caller can change.
+
+## Room deactivation (US-25)
+
+Administrators can deactivate an active room only when it has zero upcoming
+active reservations. A reservation counts when its stored status is `active`
+and its start time is strictly after PostgreSQL's `NOW()`. Cancelled,
+completed, and already-started reservations do not block deactivation. All
+reservation records and their statuses are preserved.
+
+- `GET /api/rooms/admin` and `GET /api/rooms/admin/:roomId` include the numeric
+  `upcomingActiveReservationCount` on each room. These counts reflect the time
+  of the read.
+- `POST /api/rooms/:roomId/deactivate` checks again and returns 200 when the
+  room is deactivated, 409 with a message and the exact
+  `upcomingActiveReservationCount` when blocked, or 404 for an unknown,
+  malformed, or already inactive room ID. Unexpected errors return 500.
+
+Booking creation and deactivation lock the same room row with
+`SELECT ... FOR UPDATE`. After acquiring the lock, deactivation counts
+reservations and updates the room in the same transaction. If booking commits
+first, deactivation sees the booking. If deactivation commits first, booking
+sees the inactive room and rejects the request.

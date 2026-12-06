@@ -6,6 +6,7 @@ import {
   insertRoom,
   updateRoom as updateRoomInRepository,
   deactivateRoom as deactivateRoomInRepository,
+  type RoomDeactivationResult,
 } from '../repositories/roomRepository.js'
 import type { RoomSummary } from '../types/room.js'
 import type { NewRoomInput } from '../validation/roomValidation.js'
@@ -62,9 +63,8 @@ export async function editRoom(
 }
 
 /**
- * CSYNC-23: Deactivates a room without deleting it
- * or any associated reservation history.
+ * US-25: Deactivates a room only when it has no upcoming active reservations.
  */
-export async function deactivateRoom(roomId: string) {
+export async function deactivateRoom(roomId: string): Promise<RoomDeactivationResult> {
   return deactivateRoomInRepository(roomId)
 }

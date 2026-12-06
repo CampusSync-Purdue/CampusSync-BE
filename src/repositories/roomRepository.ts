@@ -1,6 +1,10 @@
 import { pool } from '../config/database.js'
 import type { OperatingHours, RoomSummary } from '../types/room.js'
 import type { NewRoomInput } from '../validation/roomValidation.js'
+import {
+  countUpcomingActiveReservationsForRoom,
+  UPCOMING_ACTIVE_RESERVATION_FILTER,
+} from './reservationRepository.js'
 
 /**
  * Database access for rooms. This is the only module that knows how rooms are
@@ -36,6 +40,22 @@ const ADMIN_ROOM_COLUMNS = `
   is_active
 `
 
+type AdminRoomRow = RoomRow & { upcoming_active_reservation_count: number }
+
+const UPCOMING_RESERVATION_COUNTS_JOIN = `
+  LEFT JOIN (
+    SELECT room_id, COUNT(*)::int AS upcoming_active_reservation_count
+      FROM reservations
+     WHERE ${UPCOMING_ACTIVE_RESERVATION_FILTER}
+     GROUP BY room_id
+  ) AS reservation_counts ON reservation_counts.room_id = rooms.id
+`
+
+const ADMIN_ROOM_COLUMNS_WITH_COUNT = `
+  ${ADMIN_ROOM_COLUMNS},
+  COALESCE(upcoming_active_reservation_count, 0) AS upcoming_active_reservation_count
+`
+
 function toRoomSummary(row: RoomRow): RoomSummary {
   return {
     id: row.id,
@@ -47,6 +67,14 @@ function toRoomSummary(row: RoomRow): RoomSummary {
     description: row.description,
     amenities: row.amenities ?? [],
     availabilityHours: row.availability_hours ?? {},
+  }
+}
+
+function toAdminRoomSummary(row: AdminRoomRow) {
+  return {
+    ...toRoomSummary(row),
+    isActive: row.is_active,
+    upcomingActiveReservationCount: row.upcoming_active_reservation_count,
   }
 }
 
@@ -151,16 +179,14 @@ export async function insertRoom(room: NewRoomInput): Promise<RoomSummary> {
 
 /** Returns active and inactive rooms for administrator management. */
 export async function findAllRooms() {
-  const result = await pool.query<RoomRow>(
-    `SELECT ${ADMIN_ROOM_COLUMNS}
+  const result = await pool.query<AdminRoomRow>(
+    `SELECT ${ADMIN_ROOM_COLUMNS_WITH_COUNT}
        FROM rooms
+       ${UPCOMING_RESERVATION_COUNTS_JOIN}
       ORDER BY name`,
   )
 
-  return result.rows.map((row) => ({
-    ...toRoomSummary(row),
-    isActive: row.is_active,
-  }))
+  return result.rows.map(toAdminRoomSummary)
 }
 
 /** Finds a room regardless of whether it is active. */
@@ -169,21 +195,17 @@ export async function findRoomById(roomId: string) {
     return null
   }
 
-  const result = await pool.query<RoomRow>(
-    `SELECT ${ADMIN_ROOM_COLUMNS}
+  const result = await pool.query<AdminRoomRow>(
+    `SELECT ${ADMIN_ROOM_COLUMNS_WITH_COUNT}
        FROM rooms
-      WHERE id = $1`,
+       ${UPCOMING_RESERVATION_COUNTS_JOIN}
+      WHERE rooms.id = $1`,
     [roomId],
   )
 
   const row = result.rows[0]
 
-  return row
-    ? {
-        ...toRoomSummary(row),
-        isActive: row.is_active,
-      }
-    : null
+  return row ? toAdminRoomSummary(row) : null
 }
 
 
@@ -231,31 +253,58 @@ export async function updateRoom(
     : null
 }
 
-/**
- * Deactivates a room without deleting it.
- * Existing reservations remain associated with the room.
- */
-export async function deactivateRoom(roomId: string) {
+export type RoomDeactivationResult =
+  | { status: 'not_found' }
+  | { status: 'blocked'; upcomingActiveReservationCount: number }
+  | { status: 'deactivated'; room: RoomSummary & { isActive: boolean } }
+
+/** Deactivates a room with no upcoming active reservations. */
+export async function deactivateRoom(roomId: string): Promise<RoomDeactivationResult> {
   if (!UUID_PATTERN.test(roomId)) {
-    return null
+    return { status: 'not_found' }
   }
 
-  const result = await pool.query<RoomRow>(
-    `UPDATE rooms
-        SET is_active = FALSE,
-            updated_at = NOW()
-      WHERE id = $1
-        AND is_active = TRUE
-      RETURNING ${ADMIN_ROOM_COLUMNS}`,
-    [roomId],
-  )
+  const client = await pool.connect()
+  let discardClient = false
 
-  const row = result.rows[0]
+  try {
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    const { rows: [room] } = await client.query<Pick<RoomRow, 'is_active'>>(
+      'SELECT is_active FROM rooms WHERE id = $1 FOR UPDATE',
+      [roomId],
+    )
 
-  return row
-    ? {
-        ...toRoomSummary(row),
-        isActive: row.is_active,
+    let result: RoomDeactivationResult = { status: 'not_found' }
+    if (room?.is_active) {
+      // A separate statement sees bookings committed while this transaction waited for the lock.
+      const upcomingActiveReservationCount = await countUpcomingActiveReservationsForRoom(roomId, client)
+      if (upcomingActiveReservationCount > 0) {
+        result = { status: 'blocked', upcomingActiveReservationCount }
+      } else {
+        const { rows: [updated] } = await client.query<RoomRow>(
+          `UPDATE rooms
+              SET is_active = FALSE, updated_at = NOW()
+            WHERE id = $1
+            RETURNING ${ADMIN_ROOM_COLUMNS}`,
+          [roomId],
+        )
+        result = {
+          status: 'deactivated',
+          room: { ...toRoomSummary(updated), isActive: updated.is_active },
+        }
       }
-    : null
+    }
+
+    await client.query('COMMIT')
+    return result
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK')
+    } catch {
+      discardClient = true
+    }
+    throw error
+  } finally {
+    client.release(discardClient)
+  }
 }
