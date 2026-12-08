@@ -9,6 +9,7 @@ import { DAYS_OF_WEEK } from '../db/schema.js'
 import {
   findActiveReservationTimesForRoom,
   insertReservation,
+  RoomUnavailableForBookingError,
 } from '../repositories/reservationRepository.js'
 import { findActiveRoomById } from '../repositories/roomRepository.js'
 import type {
@@ -294,6 +295,10 @@ export async function createReservation(
       createdAt: reservation.createdAt.toISOString(),
     };
   } catch (error) {
+    if (error instanceof RoomUnavailableForBookingError) {
+      throw new RoomNotFoundError();
+    }
+
     // The database constraint is the source of truth for overlaps, so two
     // concurrent requests for the same slot cannot both succeed.
     if (getPgErrorCode(error) === PG_EXCLUSION_VIOLATION) {

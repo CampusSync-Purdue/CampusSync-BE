@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { after, before, describe, it } from 'node:test'
 import request from 'supertest'
 import app from '../app.js'
 import { pool } from '../config/database.js'
+import { CAMPUS_TIMEZONE } from '../config/environment.js'
+import { zonedTimeToInstant } from '../utils/campusTime.js'
 import { signTestToken } from '../test/auth.js'
 import {
   cleanUpTestData,
@@ -53,12 +56,28 @@ async function createTestRoom(name: string, isActive = true) {
   })
 }
 
+function bookingTime(date: string, hour: number): string {
+  return zonedTimeToInstant(date, `${hour}:00`, CAMPUS_TIMEZONE).toISOString()
+}
+
 describe('CSYNC-23 administrator room management', {
   skip: !databaseReachable,
 }, () => {
   let adminToken: string
   let userToken: string
   let userId: string
+
+  function deactivate(roomId: string) {
+    return request(app)
+      .post(`/api/rooms/${roomId}/deactivate`)
+      .set('authorization', `Bearer ${adminToken}`)
+  }
+
+  function getAdminRoom(roomId: string) {
+    return request(app)
+      .get(`/api/rooms/admin/${roomId}`)
+      .set('authorization', `Bearer ${adminToken}`)
+  }
 
   before(async () => {
     await cleanUpTestData(tag)
@@ -102,6 +121,8 @@ describe('CSYNC-23 administrator room management', {
 
     assert.equal(active?.isActive, true)
     assert.equal(inactive?.isActive, false)
+    assert.equal(active?.upcomingActiveReservationCount, 0)
+    assert.equal(inactive?.upcomingActiveReservationCount, 0)
   })
 
   it('prevents regular users from accessing administrator room lists', async () => {
@@ -239,12 +260,15 @@ describe('CSYNC-23 administrator room management', {
 
   it('preserves reservation history after room deactivation', async () => {
     const roomId = await createTestRoom('history')
+    const past = new Date()
+    past.setUTCDate(past.getUTCDate() - 7)
+    const pastDate = past.toISOString().slice(0, 10)
 
     const reservationId = await insertTestReservation({
       userId,
       roomId,
-      startUtc: '2026-12-02T15:00:00.000Z',
-      endUtc: '2026-12-02T16:00:00.000Z',
+      startUtc: bookingTime(pastDate, 14),
+      endUtc: bookingTime(pastDate, 15),
     })
 
     const response = await request(app)
@@ -263,6 +287,85 @@ describe('CSYNC-23 administrator room management', {
 
     assert.equal(stored.rows[0]?.id, reservationId)
     assert.equal(stored.rows[0]?.room_id, roomId)
+  })
+
+  for (const [name, statuses, count] of [
+    ['cancelled and completed bookings', ['cancelled', 'completed'], 0],
+    ['one active booking', ['active'], 1],
+    ['two active bookings', ['active', 'active'], 2],
+  ] as const) {
+    it(`applies the deactivation policy with ${name} and preserves reservations`, async () => {
+      const roomId = await createTestRoom(`policy-${count}`)
+      const date = futureDate()
+      const expected = []
+      for (const [index, status] of statuses.entries()) {
+        const id = await insertTestReservation({
+          userId,
+          roomId,
+          startUtc: bookingTime(date, 14 + index),
+          endUtc: bookingTime(date, 15 + index),
+          status,
+        })
+        expected.push({ id, status })
+      }
+
+      const list = await request(app)
+        .get('/api/rooms/admin')
+        .set('authorization', `Bearer ${adminToken}`)
+      assert.equal(list.status, 200)
+      const listedRoom = list.body.find((room: { id: string }) => room.id === roomId)
+      assert.equal(listedRoom?.upcomingActiveReservationCount, count)
+
+      const details = await getAdminRoom(roomId)
+      assert.equal(details.status, 200)
+      assert.equal(details.body.upcomingActiveReservationCount, count)
+
+      const response = await deactivate(roomId)
+      assert.equal(response.status, count > 0 ? 409 : 200)
+      if (count > 0) {
+        assert.match(response.body.message, /upcoming active reservations/i)
+        assert.equal(response.body.upcomingActiveReservationCount, count)
+      }
+      assert.equal((await getAdminRoom(roomId)).body.isActive, count > 0)
+
+      const stored = await pool.query(
+        'SELECT id, status FROM reservations WHERE room_id = $1 ORDER BY start_time',
+        [roomId],
+      )
+      assert.deepEqual(stored.rows, expected)
+    })
+  }
+
+  it('returns 404 for malformed or unknown room IDs', async () => {
+    assert.equal((await deactivate('invalid-room-id')).status, 404)
+    assert.equal((await deactivate(randomUUID())).status, 404)
+  })
+
+  it('serializes a concurrent booking and deactivation for the same room', async () => {
+    const roomId = await createTestRoom('concurrent-deactivate')
+    const date = futureDate()
+    const [booking, deactivation] = await Promise.all([
+      request(app)
+        .post('/api/reservations')
+        .set('authorization', `Bearer ${userToken}`)
+        .send({ roomId, startTime: bookingTime(date, 14), endTime: bookingTime(date, 15) }),
+      deactivate(roomId),
+    ])
+
+    const details = await getAdminRoom(roomId)
+    assert.equal(details.status, 200)
+    if (booking.status === 201) {
+      assert.equal(deactivation.status, 409)
+      assert.equal(deactivation.body.upcomingActiveReservationCount, 1)
+      assert.equal(details.body.isActive, true)
+      assert.equal(details.body.upcomingActiveReservationCount, 1)
+    } else {
+      assert.equal(booking.status, 404)
+      assert.equal(deactivation.status, 200)
+      assert.equal(details.body.isActive, false)
+      const stored = await pool.query('SELECT id FROM reservations WHERE room_id = $1', [roomId])
+      assert.equal(stored.rowCount, 0)
+    }
   })
 
   it('prevents regular users from deactivating rooms', async () => {

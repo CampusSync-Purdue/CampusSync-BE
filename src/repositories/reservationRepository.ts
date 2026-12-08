@@ -1,6 +1,7 @@
 import { and, asc, eq, gt, lt } from 'drizzle-orm'
+import type { PoolClient } from 'pg'
 import { db } from '../db/index.js'
-import { reservations } from '../db/schema.js'
+import { reservations, rooms } from '../db/schema.js'
 import type { InsertedReservation } from '../types/reservation.js'
 import { pool } from '../config/database.js'
 import type {
@@ -292,22 +293,42 @@ export type NewReservation = {
   endTime: Date
 }
 
+export class RoomUnavailableForBookingError extends Error {
+  constructor() {
+    super('Room is unavailable for booking.')
+    this.name = 'RoomUnavailableForBookingError'
+  }
+}
+
 /**
- * Inserts an active reservation.
+ * Locks the room through insertion so deactivation cannot change its status
+ * between the availability check and the insert.
  *
- * @throws the driver error with SQLSTATE 23P01 when it overlaps another active
- * reservation for the same room (reservations_no_overlap), or 23503 when the
- * user or room no longer exists.
+ * @throws {RoomUnavailableForBookingError} When the room is missing or inactive.
+ * @throws A database error with SQLSTATE 23P01 for an overlapping active
+ * reservation, or 23503 when the user no longer exists.
  */
 export async function insertReservation(
   record: NewReservation,
 ): Promise<InsertedReservation> {
-  const [reservation] = await db
-    .insert(reservations)
-    .values({ ...record, status: 'active' })
-    .returning()
+  return db.transaction(async (tx) => {
+    const [room] = await tx
+      .select({ isActive: rooms.isActive })
+      .from(rooms)
+      .where(eq(rooms.id, record.roomId))
+      .for('update')
 
-  return reservation
+    if (!room?.isActive) {
+      throw new RoomUnavailableForBookingError()
+    }
+
+    const [reservation] = await tx
+      .insert(reservations)
+      .values({ ...record, status: 'active' })
+      .returning()
+
+    return reservation
+  })
 }
 
 /**
@@ -336,4 +357,27 @@ export async function findActiveReservationTimesForRoom(
       ),
     )
     .orderBy(asc(reservations.startTime))
+}
+
+export const UPCOMING_ACTIVE_RESERVATION_FILTER = "status = 'active' AND start_time > NOW()"
+
+/**
+ * US-25: Counts upcoming active reservations for a room.
+ *
+ * Only active reservations with a start time in the future are counted.
+ * Cancelled, completed, and already-started reservations are excluded.
+ */
+export async function countUpcomingActiveReservationsForRoom(
+  roomId: string,
+  connection: Pick<PoolClient, 'query'> = pool,
+): Promise<number> {
+  const result = await connection.query<{ count: number }>(
+    `SELECT COUNT(*)::int AS count
+       FROM reservations
+      WHERE room_id = $1
+        AND ${UPCOMING_ACTIVE_RESERVATION_FILTER}`,
+    [roomId],
+  )
+
+  return result.rows[0]?.count ?? 0
 }

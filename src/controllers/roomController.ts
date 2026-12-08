@@ -1,5 +1,6 @@
 import {
   HTTP_STATUS_BAD_REQUEST,
+  HTTP_STATUS_CONFLICT,
   HTTP_STATUS_CREATED,
   HTTP_STATUS_INTERNAL_SERVER_ERROR,
   HTTP_STATUS_NOT_FOUND,
@@ -296,7 +297,7 @@ export async function putRoom(
 /**
  * POST /api/rooms/:roomId/deactivate
  *
- * Marks a room inactive without deleting it or its reservations.
+ * Marks a room inactive only if it has no upcoming active reservations.
  * Requires administrator authorization.
  */
 export async function postDeactivateRoom(
@@ -311,18 +312,26 @@ export async function postDeactivateRoom(
   }
 
   try {
-    const room = await deactivateRoom(request.params.roomId)
+    const result = await deactivateRoom(request.params.roomId)
 
-    if (!room) {
+    if (result.status === 'not_found') {
       response.status(HTTP_STATUS_NOT_FOUND).json({
         message: 'Room not found or already inactive.',
       })
       return
     }
 
+    if (result.status === 'blocked') {
+      response.status(HTTP_STATUS_CONFLICT).json({
+        message: 'This room has upcoming active reservations. Resolve them before deactivating the room.',
+        upcomingActiveReservationCount: result.upcomingActiveReservationCount,
+      })
+      return
+    }
+
     response.status(HTTP_STATUS_OK).json({
       message: 'The room has been deactivated.',
-      room,
+      room: result.room,
     })
   } catch (error) {
     console.error('Failed to deactivate room', error)
