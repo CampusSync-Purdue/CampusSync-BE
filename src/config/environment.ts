@@ -21,4 +21,3 @@ export const JWT_SECRET = jwtSecret
 /** IANA time zone used for opening hours and other campus-local rules. */
 export const CAMPUS_TIMEZONE = campusTimeZone
 export const DATABASE_URL = databaseUrl
-export const CORS_ORIGIN = process.env.CORS_ORIGIN ?? 'http://localhost:5173'

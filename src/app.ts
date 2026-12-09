@@ -1,6 +1,6 @@
 import cors from 'cors'
 import express from 'express'
-import { getAllowedOrigins } from './config/cors.js'
+import { getCorsOptions } from './config/cors.js'
 import { errorHandler } from './middleware/errorHandler.js'
 import { requestLogger } from './middleware/requestLogger.js'
 import authRoutes from './routes/authRoutes.js'
@@ -11,12 +11,7 @@ import roomRoutes from './routes/roomRoutes.js'
 const app = express()
 
 app.use(requestLogger)
-app.use(
-  cors({
-    origin: getAllowedOrigins(),
-    methods: ['GET', 'POST', 'PUT'],
-  }),
-)
+app.use(cors(getCorsOptions()))
 
 app.use(express.json())
 // Registration (POST /api/auth/register) and session endpoints
@@ -30,6 +25,12 @@ app.get('/api/health', (_request, response) => {
   response.status(200).json({
     status: 'ok',
     message: 'CampusSync API is running',
+  })
+})
+
+app.use('/api', (_request, response) => {
+  response.status(404).json({
+    message: 'Not found.',
   })
 })
 

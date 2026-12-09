@@ -40,6 +40,41 @@ PORT=5050
 
 Never commit `.env`; it may later contain database credentials and other secrets. Commit changes to `.env.example` when a new variable is required.
 
+### Runtime and deployment settings
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `DATABASE_URL` | Yes, for the API | PostgreSQL connection. Use the private/internal URL in production. |
+| `JWT_SECRET` | Yes, for the API | Signing secret for bearer tokens. Use a unique random secret stored in the host's secret settings. |
+| `PORT` | No | Local default is `5050`; Render supplies its production port. |
+| `CORS_ALLOWED_ORIGINS` | Yes in production | Comma-separated browser-origin allowlist. Local development defaults are used only when no origin setting is configured in development/test mode. |
+| `CAMPUS_TIMEZONE` | No | Campus IANA time zone; defaults to `America/Indiana/Indianapolis`. |
+| `MAX_RESERVATION_DURATION_MINUTES` | No | Reservation limit; defaults to 180 minutes. |
+| `PASSWORD_RESET_URL` | For reset emails | Frontend reset page. Use `http://localhost:5173/reset-password` locally and the deployed HTTPS frontend URL in production. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | For reset emails | SMTP provider settings; `SMTP_PORT` defaults to 587. Keep credentials only in local ignored `.env` or the hosting provider's secret settings. |
+| `POSTGRES_*` | Local Docker only | Local PostgreSQL container setup. |
+| `TEST_DATABASE_URL` | Tests only | Dedicated PostgreSQL test database; never use the development or production database. |
+| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin bootstrap only | Initial administrator values; do not commit real values. |
+
+`CORS_ALLOWED_ORIGINS` is canonical and, when present, defines the complete
+allowlist; development origins are never appended. The old `CORS_ORIGIN` is
+accepted only as a deprecated, explicit single-origin fallback when
+`CORS_ALLOWED_ORIGINS` is absent. If neither is configured, localhost and
+127.0.0.1 on Vite ports 5173–5175 are allowed only in development or test mode
+(an unset `NODE_ENV` follows Express's development default). Production startup
+fails with a configuration error if no origin setting is provided. Explicit
+origins allow HTTPS remote hosts and HTTP localhost/127.0.0.1; wildcard origins,
+paths, and malformed entries are rejected. Loopback origins are allowed in
+production only if deliberately included in its explicit configuration. CORS
+permits the `Authorization` and `Content-Type` request headers in preflight
+requests.
+
+The frontend reads `VITE_CAMPUS_SYNC_BE_API_BASE_URL` as a backend origin
+without a path. Locally it is `http://localhost:5050`; for the current Render
+blueprint use `https://campussync-api.onrender.com`. Vite embeds this value in
+the frontend bundle, so changing it requires a frontend rebuild/redeploy.
+These URLs are origins only; frontend requests append `/api/...`.
+
 ## Local PostgreSQL database
 
 This project runs PostgreSQL 16 in Docker.
@@ -371,8 +406,11 @@ For local development:
 PASSWORD_RESET_URL=http://localhost:5173/reset-password
 ```
 
-SMTP credentials must be configured separately in the local `.env`
-file or deployment environment.
+In production, set this to the deployed HTTPS frontend reset page, currently
+`https://campussync.onrender.com/reset-password`. Set SMTP host, port, user,
+password, and sender in the deployment's private environment settings. The
+reset endpoint stays neutral if email delivery is unavailable; no reset email
+should be sent until a trusted provider and sender are configured.
 
 Never commit real credentials to Git.
 
@@ -448,14 +486,25 @@ The test suite can remove test database records. Never point
 
 Before deploying this feature:
 
-1. Configure a trusted SMTP provider and sender address.
-2. Configure `PASSWORD_RESET_URL` with the deployed HTTPS frontend URL.
-3. Verify that reset emails are delivered successfully.
-4. Ensure the frontend implements the request and reset forms.
-5. Verify that unknown and registered email requests do not expose
+1. Set `CORS_ALLOWED_ORIGINS` to the deployed frontend origin, for example
+   `https://campussync.onrender.com`; do not include paths or use `*`.
+2. Set `VITE_CAMPUS_SYNC_BE_API_BASE_URL` to
+   `https://campussync-api.onrender.com` in the frontend build environment.
+3. Configure `PASSWORD_RESET_URL` and SMTP settings in the Render dashboard
+   only when enabling password-reset email delivery; these optional settings
+   are not required for the initial Blueprint setup.
+4. Verify that reset emails are delivered successfully after configuring a
+   trusted SMTP provider and sender address.
+5. Ensure the frontend implements the request and reset forms.
+6. Verify that unknown and registered email requests do not expose
    account existence through response content or timing.
-6. Confirm that the database migrations are applied.
-7. Run the complete backend test suite.
+7. Confirm that the database migrations are applied.
+8. Run the complete backend test suite against the dedicated test database.
+
+The API does not enable Express `trust proxy`. Verify the hosting provider's
+forwarded-client-IP behavior and configure the trusted proxy hop count only
+when deployment requirements are confirmed; password-reset rate limits
+currently use in-memory storage and are not shared across instances.
 
 ## Rooms and reservations
 

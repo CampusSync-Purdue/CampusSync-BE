@@ -31,6 +31,8 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "24"
+      - key: NODE_ENV
+        value: production
       - key: JWT_SECRET
         generateValue: true
       # Internal connection string. Traffic stays on Render's private
@@ -62,7 +64,7 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "24"
-      # The API's URL, e.g. https://campussync-api.onrender.com (no trailing slash).
+      # Set to the API origin, e.g. https://campussync-api.onrender.com (no trailing slash).
       # Vite builds this into the bundle, so changing it needs a redeploy.
       - key: VITE_CAMPUS_SYNC_BE_API_BASE_URL
         sync: false

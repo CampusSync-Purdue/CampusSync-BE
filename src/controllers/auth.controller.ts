@@ -36,6 +36,17 @@ export async function login(
   request: LoginRequest,
   response: Response<AuthResponseBody>,
 ): Promise<void> {
+  if (
+    typeof request.body !== 'object' ||
+    request.body === null ||
+    Array.isArray(request.body)
+  ) {
+    response.status(400).json({
+      message: 'Email and password are required.',
+    })
+    return
+  }
+
   const { email, password } = request.body
 
   if (
