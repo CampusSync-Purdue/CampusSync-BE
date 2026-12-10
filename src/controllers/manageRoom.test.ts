@@ -73,6 +73,13 @@ describe('CSYNC-23 administrator room management', {
       .set('authorization', `Bearer ${adminToken}`)
   }
 
+  // Bookings in these tests share a date and time. A user may not hold two
+  // overlapping bookings, so each test that books gets its own user.
+  async function createBookingUser(name: string) {
+    const id = await insertTestUser(tag, `-${name}`)
+    return { id, token: signTestToken({ id, role: 'user' }) }
+  }
+
   function getAdminRoom(roomId: string) {
     return request(app)
       .get(`/api/rooms/admin/${roomId}`)
@@ -296,11 +303,12 @@ describe('CSYNC-23 administrator room management', {
   ] as const) {
     it(`applies the deactivation policy with ${name} and preserves reservations`, async () => {
       const roomId = await createTestRoom(`policy-${count}`)
+      const { id: bookerId } = await createBookingUser(`policy-${count}`)
       const date = futureDate()
       const expected = []
       for (const [index, status] of statuses.entries()) {
         const id = await insertTestReservation({
-          userId,
+          userId: bookerId,
           roomId,
           startUtc: bookingTime(date, 14 + index),
           endUtc: bookingTime(date, 15 + index),
@@ -343,11 +351,12 @@ describe('CSYNC-23 administrator room management', {
 
   it('serializes a concurrent booking and deactivation for the same room', async () => {
     const roomId = await createTestRoom('concurrent-deactivate')
+    const { token: bookerToken } = await createBookingUser('concurrent-deactivate')
     const date = futureDate()
     const [booking, deactivation] = await Promise.all([
       request(app)
         .post('/api/reservations')
-        .set('authorization', `Bearer ${userToken}`)
+        .set('authorization', `Bearer ${bookerToken}`)
         .send({ roomId, startTime: bookingTime(date, 14), endTime: bookingTime(date, 15) }),
       deactivate(roomId),
     ])

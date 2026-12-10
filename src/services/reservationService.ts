@@ -239,6 +239,14 @@ export class ReservationConflictError extends Error {
   }
 }
 
+/** The user already has an active reservation, in any room, overlapping that time. */
+export class UserReservationConflictError extends Error {
+  constructor() {
+    super("You already have a booking during that time. Choose a different time.");
+    this.name = "UserReservationConflictError";
+  }
+}
+
 /** The token is valid but its user no longer exists (or predates the database). */
 export class AccountNotFoundError extends Error {
   constructor() {
@@ -299,9 +307,12 @@ export async function createReservation(
       throw new RoomNotFoundError();
     }
 
-    // The database constraint is the source of truth for overlaps, so two
+    // The database constraints are the source of truth for overlaps, so two
     // concurrent requests for the same slot cannot both succeed.
     if (getPgErrorCode(error) === PG_EXCLUSION_VIOLATION) {
+      if (getPgConstraint(error) === "reservations_user_no_overlap") {
+        throw new UserReservationConflictError();
+      }
       throw new ReservationConflictError();
     }
 

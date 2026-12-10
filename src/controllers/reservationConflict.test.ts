@@ -86,18 +86,21 @@ async function countReservations(roomId: string): Promise<number> {
 describe('POST /api/reservations booking conflicts', {
   skip: !databaseReachable,
 }, () => {
-  let firstUserId: string
-  let firstToken: string
-  let secondToken: string
+  // Each test gets its own users. A user may not hold two overlapping
+  // bookings in any rooms, so sharing users would let tests collide.
+  async function createUsers(name: string) {
+    const firstUserId = await insertTestUser(tag, `-${name}-first`)
+    const secondUserId = await insertTestUser(tag, `-${name}-second`)
+
+    return {
+      firstUserId,
+      firstToken: createToken(firstUserId),
+      secondToken: createToken(secondUserId),
+    }
+  }
 
   before(async () => {
     await cleanUpTestData(tag)
-
-    firstUserId = await insertTestUser(tag, '-first')
-    const secondUserId = await insertTestUser(tag, '-second')
-
-    firstToken = createToken(firstUserId)
-    secondToken = createToken(secondUserId)
   })
 
   after(async () => {
@@ -107,6 +110,7 @@ describe('POST /api/reservations booking conflicts', {
 
   it('rejects a partially overlapping reservation', async () => {
     const roomId = await createRoom('partial')
+    const { firstUserId, secondToken } = await createUsers('partial')
 
     await insertTestReservation({
       userId: firstUserId,
@@ -124,12 +128,14 @@ describe('POST /api/reservations booking conflicts', {
 
     assert.equal(response.status, 409)
     assert.match(response.body.message, /already booked/i)
+    assert.equal(response.body.conflict, 'room')
     assert.ok(response.body.errors.startTime)
     assert.equal(await countReservations(roomId), 1)
   })
 
   it('rejects an identical reservation window', async () => {
     const roomId = await createRoom('identical')
+    const { firstUserId, secondToken } = await createUsers('identical')
 
     await insertTestReservation({
       userId: firstUserId,
@@ -151,6 +157,7 @@ describe('POST /api/reservations booking conflicts', {
 
   it('rejects a booking that surrounds an existing reservation', async () => {
     const roomId = await createRoom('surrounding')
+    const { firstUserId, secondToken } = await createUsers('surrounding')
 
     await insertTestReservation({
       userId: firstUserId,
@@ -172,6 +179,7 @@ describe('POST /api/reservations booking conflicts', {
 
   it('allows back-to-back reservations', async () => {
     const roomId = await createRoom('back-to-back')
+    const { firstUserId, secondToken } = await createUsers('back-to-back')
 
     await insertTestReservation({
       userId: firstUserId,
@@ -194,6 +202,7 @@ describe('POST /api/reservations booking conflicts', {
 
   it('allows a new booking after the previous one is cancelled', async () => {
     const roomId = await createRoom('cancelled')
+    const { firstUserId, secondToken } = await createUsers('cancelled')
 
     const reservationId = await insertTestReservation({
       userId: firstUserId,
@@ -220,6 +229,7 @@ describe('POST /api/reservations booking conflicts', {
 
   it('allows only one of two simultaneous conflicting bookings', async () => {
     const roomId = await createRoom('concurrent')
+    const { firstToken, secondToken } = await createUsers('concurrent')
 
     const [first, second] = await Promise.all([
       book(firstToken, roomId, at(15), at(16)),
@@ -233,6 +243,95 @@ describe('POST /api/reservations booking conflicts', {
 
     const conflict = first.status === 409 ? first : second
     assert.match(conflict.body.message, /already booked/i)
+  })
+
+  describe('one user booking several rooms', () => {
+    it('rejects an overlapping booking in a different room', async () => {
+      const firstRoomId = await createRoom('user-overlap-first')
+      const secondRoomId = await createRoom('user-overlap-second')
+      const { firstUserId } = await createUsers('user-overlap')
+      const token = createToken(firstUserId)
+
+      await insertTestReservation({
+        userId: firstUserId,
+        roomId: firstRoomId,
+        startUtc: at(15),
+        endUtc: at(16),
+      })
+
+      const response = await book(token, secondRoomId, at(15, 30), at(16, 30))
+
+      assert.equal(response.status, 409)
+      assert.match(response.body.message, /you already have a booking/i)
+      assert.equal(response.body.conflict, 'user')
+      assert.ok(response.body.errors.startTime)
+      assert.equal(await countReservations(secondRoomId), 0)
+    })
+
+    it('allows back-to-back bookings in different rooms', async () => {
+      const firstRoomId = await createRoom('user-adjacent-first')
+      const secondRoomId = await createRoom('user-adjacent-second')
+      const { firstUserId } = await createUsers('user-adjacent')
+      const token = createToken(firstUserId)
+
+      await insertTestReservation({
+        userId: firstUserId,
+        roomId: firstRoomId,
+        startUtc: at(15),
+        endUtc: at(16),
+      })
+
+      const response = await book(token, secondRoomId, at(16), at(17))
+
+      assert.equal(response.status, 201)
+      assert.equal(await countReservations(secondRoomId), 1)
+    })
+
+    it('allows the time again once the earlier booking is cancelled', async () => {
+      const firstRoomId = await createRoom('user-cancelled-first')
+      const secondRoomId = await createRoom('user-cancelled-second')
+      const { firstUserId } = await createUsers('user-cancelled')
+      const token = createToken(firstUserId)
+
+      const reservationId = await insertTestReservation({
+        userId: firstUserId,
+        roomId: firstRoomId,
+        startUtc: at(15),
+        endUtc: at(16),
+      })
+      await pool.query(
+        "UPDATE reservations SET status = 'cancelled' WHERE id = $1",
+        [reservationId],
+      )
+
+      const response = await book(token, secondRoomId, at(15), at(16))
+
+      assert.equal(response.status, 201)
+    })
+
+    it('allows only one of two simultaneous bookings by the same user', async () => {
+      const firstRoomId = await createRoom('user-concurrent-first')
+      const secondRoomId = await createRoom('user-concurrent-second')
+      const { firstUserId } = await createUsers('user-concurrent')
+      const token = createToken(firstUserId)
+
+      const [first, second] = await Promise.all([
+        book(token, firstRoomId, at(15), at(16)),
+        book(token, secondRoomId, at(15), at(16)),
+      ])
+
+      const statuses = [first.status, second.status].sort()
+      assert.deepEqual(statuses, [201, 409])
+
+      const conflict = first.status === 409 ? first : second
+      assert.match(conflict.body.message, /you already have a booking/i)
+
+      const stored = await pool.query<{ count: string }>(
+        "SELECT COUNT(*) AS count FROM reservations WHERE user_id = $1 AND status = 'active'",
+        [firstUserId],
+      )
+      assert.equal(Number(stored.rows[0].count), 1)
+    })
   })
 })
 
