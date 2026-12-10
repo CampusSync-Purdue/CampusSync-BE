@@ -110,6 +110,10 @@ All queries go through [Drizzle ORM](https://orm.drizzle.team) on the existing
 - `drizzle/0001_reservation_overlap.sql` is hand-written: Drizzle cannot
   express the `btree_gist` extension or the `EXCLUDE` constraint that stops two
   active reservations for the same room from overlapping.
+- `drizzle/0004_user_reservation_overlap.sql` is hand-written for the same
+  reason. It stops one user from holding two overlapping active reservations,
+  even in different rooms. It fails to apply if a user already has
+  overlapping active reservations, so cancel those first.
 
 | Command | Purpose |
 | ------- | ------- |
@@ -530,7 +534,9 @@ from the token; a `userId` or `status` in the body is ignored. Rules:
 - 30 minutes to 4 hours, on the hour or half hour, within one campus day
 - In the future and at most 30 days ahead
 - Within the room's opening hours
-- No overlap with another active reservation (enforced by the database)
+- No overlap with another active reservation for the same room, and no
+  overlap with the user's own active reservations in any room (both enforced
+  by the database)
 
 | Status | Meaning |
 | ------ | ------- |
@@ -538,7 +544,7 @@ from the token; a `userId` or `status` in the body is ignored. Rules:
 | `400` | Invalid fields or outside opening hours (`errors` per field) |
 | `401` | Not signed in, or the account no longer exists |
 | `404` | Room does not exist or is inactive |
-| `409` | Overlaps another reservation |
+| `409` | Overlaps another reservation for the room (`conflict: "room"`) or one of the user's own reservations (`conflict: "user"`) |
 
 `GET /api/reservations` (administrators only) returns `{ reservations }`, each
 with its `room` and reserving `user` (`id`, `name`, `email`). All query

@@ -15,6 +15,7 @@ import {
   OutsideOpeningHoursError,
   ReservationConflictError,
   RoomNotFoundError,
+  UserReservationConflictError,
 } from '../services/reservationService.js'
 
 import { validateReservationInput } from '../validation/reservationValidation.js'
@@ -303,9 +304,16 @@ export async function createReservation(
       return
     }
 
-    if (error instanceof ReservationConflictError) {
+    if (
+      error instanceof ReservationConflictError ||
+      error instanceof UserReservationConflictError
+    ) {
+      // `conflict` tells the client whether the room is taken or the user
+      // already has another booking then, so it can react differently.
       response.status(HTTP_STATUS_CONFLICT).json({
         message: error.message,
+        conflict:
+          error instanceof UserReservationConflictError ? 'user' : 'room',
         errors: { startTime: error.message },
       })
 
