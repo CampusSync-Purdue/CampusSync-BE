@@ -10,6 +10,14 @@ import roomRoutes from './routes/roomRoutes.js'
 
 const app = express()
 
+// Render runs the API behind one reverse proxy that sets X-Forwarded-For.
+// Trusting exactly one hop lets express-rate-limit see each client's real IP
+// without letting clients spoof it. Local development has no proxy, so the
+// setting stays off outside production.
+if (process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1)
+}
+
 app.use(requestLogger)
 app.use(cors(getCorsOptions()))
 
